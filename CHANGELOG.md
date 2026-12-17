@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A tab with an emoji, such as a program status label, keeps the tab line
+  at the height of its font, with a ghostel that has `ghostel-fit-glyphs`.
+  The tab line grew while such a tab showed, and each change of its height
+  resized every window of the tmux session.
+
 ## [0.4.0] — 2026-11-15
 
 ### Added

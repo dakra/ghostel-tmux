@@ -3394,7 +3394,9 @@ WINDOW is the plist of `ghostel-tmux-tab-name-function'."
                         (if current 'tab-line-tab-current 'tab-line-tab-inactive)))
       (when face
         (add-face-text-property 0 (length tab) face t tab)))
-    (propertize tab
+    (propertize (if (fboundp 'ghostel-fit-glyphs)
+                    (ghostel-fit-glyphs tab 'tab-line)
+                  tab)
                 'mouse-face 'tab-line-highlight
                 'keymap ghostel-tmux--window-tab-map
                 'help-echo "mouse-1: show this tmux window"

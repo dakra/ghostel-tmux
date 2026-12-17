@@ -6448,6 +6448,14 @@ HIDDEN is the buffer of pane %7, the only one of window @1."
         (should (eq (car (last (get-text-property 7 'face tab)))
                     'tab-line-tab-inactive))))))
 
+(ert-deftest ghostel-tmux-test-tab-fits-the-tab-line ()
+  "A tab's glyphs are fitted to the font of the tab line."
+  (ghostel-tmux-test--with-hidden-window ctl hidden
+    (cl-letf (((symbol-function 'ghostel-fit-glyphs)
+               (lambda (string face) (propertize string 'fit face))))
+      (should (eq (get-text-property 1 'fit (ghostel-tmux--window-tab 1 nil))
+                  'tab-line)))))
+
 (ert-deftest ghostel-tmux-test-tab-name-function-gets-the-window ()
   "`ghostel-tmux-tab-name-function' gives the tab's text from the window."
   (ghostel-tmux-test--with-hidden-window ctl hidden
