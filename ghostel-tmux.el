@@ -256,6 +256,10 @@ The value `keep' keeps its pane buffers, see `ghostel-tmux--keep-panes-p'.")
 (defvar-local ghostel-tmux--client-size nil
   "The size last sent with `refresh-client -C', as (COLS . ROWS).")
 
+(defvar-local ghostel-tmux--client-size-only nil
+  "Non-nil when tmux takes no size for a single window, as before tmux 3.3.
+A tile then sizes the client, and with it every window of the session.")
+
 (defvar-local ghostel-tmux--window-order nil
   "List of integer window-ids in tmux's order, each once.")
 
@@ -2403,7 +2407,8 @@ passes through, for the cell pixel size and the report: tmux's client
 size may be that of another pane's window.  The pane of a tile keeps
 tmux's size, with the cell size of its window, and the tile's size is
 reported instead, see `ghostel-tmux--tile-check'."
-  (let ((controller ghostel-tmux--controller-buffer))
+  (let ((controller ghostel-tmux--controller-buffer)
+        (wid ghostel-tmux--window-id))
     (if (and ghostel-tmux-split-windows
              (buffer-live-p controller)
              (ghostel-tmux--tile-windows controller ghostel-tmux--window-id))
@@ -2416,6 +2421,7 @@ reported instead, see `ghostel-tmux--tile-check'."
       (when (buffer-live-p controller)
         (with-current-buffer controller
           (when (ghostel-tmux--controller-live-p)
+            (ghostel-tmux--forget-window-size wid)
             (setq ghostel-tmux--client-size size)
             (ghostel-tmux--queue-command
              (format "refresh-client -C %d,%d" (car size) (cdr size)))))))))
@@ -3060,12 +3066,48 @@ The selected window comes first."
                 (cons (selected-window)
                       (window-list-1 nil 'no-mini 'visible)))))
 
+(defun ghostel-tmux--window-size (wid)
+  "Return the size tmux was last given for window WID, as (COLS . ROWS).
+Runs in the controller."
+  (if ghostel-tmux--client-size-only
+      ghostel-tmux--client-size
+    (plist-get (gethash wid ghostel-tmux--windows) :size)))
+
+(defun ghostel-tmux--send-window-size (wid size)
+  "Give tmux window WID SIZE, (COLS . ROWS), with `refresh-client -C @WID:'.
+Runs in the controller.  The other windows keep their sizes.  tmux
+before 3.3 rejects the form; the tile of the current window then sizes
+the client."
+  (if ghostel-tmux--client-size-only
+      (progn
+        (setq ghostel-tmux--client-size size)
+        (ghostel-tmux--queue-command
+         (format "refresh-client -C %d,%d" (car size) (cdr size))))
+    (puthash wid (plist-put (gethash wid ghostel-tmux--windows) :size size)
+             ghostel-tmux--windows)
+    (ghostel-tmux--queue-command
+     (format "refresh-client -C @%d:%dx%d" wid (car size) (cdr size))
+     (lambda (output)
+       (when (and (null output)
+                  (equal ghostel-tmux--reply-error "bad size argument"))
+         (setq ghostel-tmux--client-size-only t)
+         (ghostel-tmux--tile-sync-size wid))))))
+
+(defun ghostel-tmux--forget-window-size (wid)
+  "Give tmux window WID the client's size again, instead of its tile's.
+Runs in the controller."
+  (when-let* (((not ghostel-tmux--client-size-only))
+              (entry (gethash wid ghostel-tmux--windows))
+              ((plist-get entry :size)))
+    (puthash wid (plist-put entry :size nil) ghostel-tmux--windows)
+    (ghostel-tmux--queue-command (format "refresh-client -C @%d:" wid))))
+
 (defun ghostel-tmux--tile-sync-size (wid)
-  "Report what the tile of tmux window WID can show with `refresh-client -C'.
-Runs in the controller; only for the session's current window, whose size the
-client sets, only for a tile as its layout is, and only when the size changed.
-As when ghostel refits a terminal to its windows, fewer rows while the
-minibuffer is active do not count.  Return the size sent, or nil."
+  "Report what the tile of tmux window WID can show, see `--send-window-size'.
+Runs in the controller; only for the session's current window, only for a
+tile as its layout is, and only when the size changed.  As when ghostel
+refits a terminal to its windows, fewer rows while the minibuffer is
+active do not count.  Return the size sent, or nil."
   (when (and (eql wid ghostel-tmux--current-window-id)
              (ghostel-tmux--controller-live-p))
     (when-let* ((windows (ghostel-tmux--tile-windows (current-buffer) wid))
@@ -3075,13 +3117,12 @@ minibuffer is active do not count.  Return the size sent, or nil."
       (let* ((placed (ghostel-tmux--tile-placed windows))
              (capacity (ghostel-tmux--layout-capacity
                         tree (lambda (pid) (alist-get pid placed))))
-             (size (cons (max 1 (car capacity)) (max 1 (cdr capacity)))))
-        (unless (or (equal size ghostel-tmux--client-size)
+             (size (cons (max 1 (car capacity)) (max 1 (cdr capacity))))
+             (sent (ghostel-tmux--window-size wid)))
+        (unless (or (equal size sent)
                     (and (active-minibuffer-window)
-                         (eql (car size) (car ghostel-tmux--client-size))))
-          (setq ghostel-tmux--client-size size)
-          (ghostel-tmux--queue-command
-           (format "refresh-client -C %d,%d" (car size) (cdr size)))
+                         (eql (car size) (car sent))))
+          (ghostel-tmux--send-window-size wid size)
           size)))))
 
 (defun ghostel-tmux--add-tile-hooks ()
@@ -3266,9 +3307,9 @@ told: a layout from before is not what the windows are to match."
                            (eq (window-buffer (cdr leaf))
                                (gethash (car leaf) ghostel-tmux--panes)))
                          placed)
-               (equal (cons (nth 1 tree) (nth 2 tree)) ghostel-tmux--client-size)
+               (equal (cons (nth 1 tree) (nth 2 tree)) (ghostel-tmux--window-size wid))
                (equal (ghostel-tmux--layout-capacity tree window-of)
-                      ghostel-tmux--client-size))
+                      (ghostel-tmux--window-size wid)))
       (ghostel-tmux--layout-resize-commands tree window-of))))
 
 (defun ghostel-tmux--schedule-tile-resize ()
@@ -3607,6 +3648,7 @@ a reply while tmux stays attached: an empty line makes it leave."
         ghostel-tmux--pending-follow-wid nil
         ghostel-tmux--active-pane-id nil
         ghostel-tmux--client-size nil
+        ghostel-tmux--client-size-only nil
         ghostel-tmux--server-key nil
         ghostel-tmux--detaching nil
         ghostel-tmux--held-calls (assq-delete-all (current-buffer)
