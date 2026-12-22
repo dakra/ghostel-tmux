@@ -243,16 +243,20 @@ marks or status, and a click switches panes in the same window.
 * Sizing
 
 A pane's terminal follows the Emacs windows showing it, like any ghostel
-buffer.  Each new size is sent to tmux with =refresh-client -C cols,rows=,
-so the server lays the panes out for the real client size.  For a split, the
+buffer.  Each new size is sent to tmux with =refresh-client -C=, so the
+server lays the panes out for the size Emacs shows.  For a split, the
 size is what the split windows show, with the column or row tmux puts
-between panes, and each pane keeps the size tmux gives it.  With tmux 3.3
-or later, a split sizes only its own window, as with
-=refresh-client -C @1:80x24= for =@1=, so splits of different sizes, as in
-two frames, resize no other window; before 3.3, the split of the current
-window sets the client size.  Where Emacs spends more between two windows
-than tmux's separator, such as two borders in a nested split, the window
-beside them can have a column or row more than its pane.
+between panes, and each pane keeps the size tmux gives it.  Where Emacs
+spends more between two windows than tmux's separator, such as two borders
+in a nested split, the window beside them can have a column or row more
+than its pane.
+
+With tmux 3.3 or later, each tmux window has a size of its own, so windows
+shown at different sizes, as in two frames, do not resize each other.  A
+window that is no longer shown keeps its size until it is shown again.
+Another client attached to the session, such as a terminal, gets these
+windows no larger than Emacs shows them.  Before tmux 3.3, all windows of
+the session have the size of the one Emacs showed or selected last.
 
 * Floating panes
 
