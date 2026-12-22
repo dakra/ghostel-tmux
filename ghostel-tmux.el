@@ -247,18 +247,18 @@ that window), :activity, :bell and :laid-out, the time of its last
 `ghostel-tmux--settle-layout'), :tile-tree and :tiled, the layout and
 the panes its tile was built with, :tile-size, its pixel size when last
 fitted or checked, :resize-pending (see `ghostel-tmux--tile-resize'),
-and :swap-order and :swap-query (see `ghostel-tmux--tile-swap').")
+:swap-order and :swap-query (see `ghostel-tmux--tile-swap'), and
+:size, the size last sent for it (see `ghostel-tmux--window-size').")
 
 (defvar-local ghostel-tmux--detaching nil
   "Non-nil once `ghostel-tmux-detach' detached the session.
 The value `keep' keeps its pane buffers, see `ghostel-tmux--keep-panes-p'.")
 
 (defvar-local ghostel-tmux--client-size nil
-  "The size last sent with `refresh-client -C', as (COLS . ROWS).")
+  "The client's size last sent with `refresh-client -C', as (COLS . ROWS).")
 
 (defvar-local ghostel-tmux--client-size-only nil
-  "Non-nil when tmux takes no size for a single window, as before tmux 3.3.
-A tile then sizes the client, and with it every window of the session.")
+  "Non-nil when tmux refused a size for a single window, as before tmux 3.3.")
 
 (defvar-local ghostel-tmux--window-order nil
   "List of integer window-ids in tmux's order, each once.")
@@ -2400,18 +2400,45 @@ The pane lives on in tmux, so a buffer the user killed comes back."
     (unless (equal (ghostel-terminal-size) size)
       (ghostel-set-size size))))
 
+(defun ghostel-tmux--window-size (wid)
+  "Return the size tmux was last given for window WID, (COLS . ROWS), or nil.
+Runs in the controller."
+  (if ghostel-tmux--client-size-only
+      ghostel-tmux--client-size
+    (plist-get (gethash wid ghostel-tmux--windows) :size)))
+
+(defun ghostel-tmux--send-window-size (wid size)
+  "Give tmux window WID SIZE, (COLS . ROWS), with `refresh-client -C'.
+Runs in the controller.  Other windows given a size keep it.  The
+client gets SIZE too, for new windows and those not shown yet, which
+tmux makes 80x24 otherwise; before tmux 3.3, all windows have that size."
+  (when (or ghostel-tmux--client-size-only
+            (not (equal size ghostel-tmux--client-size)))
+    (setq ghostel-tmux--client-size size)
+    (ghostel-tmux--queue-command
+     (format "refresh-client -C %d,%d" (car size) (cdr size))))
+  (unless ghostel-tmux--client-size-only
+    (puthash wid (plist-put (gethash wid ghostel-tmux--windows) :size size)
+             ghostel-tmux--windows)
+    (ghostel-tmux--queue-command
+     (format "refresh-client -C @%d:%dx%d" wid (car size) (cdr size))
+     (lambda (output)
+       (unless output
+         (setq ghostel-tmux--client-size-only t))))))
+
 (defun ghostel-tmux--resize-pane (size)
   "Resize this pane's terminal to SIZE, (COLS . ROWS), and report it to tmux.
 The RESIZE function of `ghostel-make-terminal'.  An unchanged grid still
-passes through, for the cell pixel size and the report: tmux's client
-size may be that of another pane's window.  The pane of a tile keeps
-tmux's size, with the cell size of its window, and the tile's size is
-reported instead, see `ghostel-tmux--tile-check'."
+passes through, for the cell pixel size and the report: tmux may have
+another size for the pane's window, and answers one it has with the
+layout, from which the pane gets its size back in a tile built next.
+The pane of a tile keeps tmux's size, with the cell size of its window,
+and the tile's size is reported instead, see `ghostel-tmux--tile-check'."
   (let ((controller ghostel-tmux--controller-buffer)
         (wid ghostel-tmux--window-id))
     (if (and ghostel-tmux-split-windows
              (buffer-live-p controller)
-             (ghostel-tmux--tile-windows controller ghostel-tmux--window-id))
+             (ghostel-tmux--tile-windows controller wid))
         (progn
           (ghostel-set-size (ghostel-terminal-size))
           (ghostel-tmux--schedule-tile-check))
@@ -2421,10 +2448,7 @@ reported instead, see `ghostel-tmux--tile-check'."
       (when (buffer-live-p controller)
         (with-current-buffer controller
           (when (ghostel-tmux--controller-live-p)
-            (ghostel-tmux--forget-window-size wid)
-            (setq ghostel-tmux--client-size size)
-            (ghostel-tmux--queue-command
-             (format "refresh-client -C %d,%d" (car size) (cdr size)))))))))
+            (ghostel-tmux--send-window-size wid size)))))))
 
 
 ;; Tiles
@@ -3066,44 +3090,8 @@ The selected window comes first."
                 (cons (selected-window)
                       (window-list-1 nil 'no-mini 'visible)))))
 
-(defun ghostel-tmux--window-size (wid)
-  "Return the size tmux was last given for window WID, as (COLS . ROWS).
-Runs in the controller."
-  (if ghostel-tmux--client-size-only
-      ghostel-tmux--client-size
-    (plist-get (gethash wid ghostel-tmux--windows) :size)))
-
-(defun ghostel-tmux--send-window-size (wid size)
-  "Give tmux window WID SIZE, (COLS . ROWS), with `refresh-client -C @WID:'.
-Runs in the controller.  The other windows keep their sizes.  tmux
-before 3.3 rejects the form; the tile of the current window then sizes
-the client."
-  (if ghostel-tmux--client-size-only
-      (progn
-        (setq ghostel-tmux--client-size size)
-        (ghostel-tmux--queue-command
-         (format "refresh-client -C %d,%d" (car size) (cdr size))))
-    (puthash wid (plist-put (gethash wid ghostel-tmux--windows) :size size)
-             ghostel-tmux--windows)
-    (ghostel-tmux--queue-command
-     (format "refresh-client -C @%d:%dx%d" wid (car size) (cdr size))
-     (lambda (output)
-       (when (and (null output)
-                  (equal ghostel-tmux--reply-error "bad size argument"))
-         (setq ghostel-tmux--client-size-only t)
-         (ghostel-tmux--tile-sync-size wid))))))
-
-(defun ghostel-tmux--forget-window-size (wid)
-  "Give tmux window WID the client's size again, instead of its tile's.
-Runs in the controller."
-  (when-let* (((not ghostel-tmux--client-size-only))
-              (entry (gethash wid ghostel-tmux--windows))
-              ((plist-get entry :size)))
-    (puthash wid (plist-put entry :size nil) ghostel-tmux--windows)
-    (ghostel-tmux--queue-command (format "refresh-client -C @%d:" wid))))
-
 (defun ghostel-tmux--tile-sync-size (wid)
-  "Report what the tile of tmux window WID can show, see `--send-window-size'.
+  "Report what the tile of tmux window WID can show with `refresh-client -C'.
 Runs in the controller; only for the session's current window, only for a
 tile as its layout is, and only when the size changed.  As when ghostel
 refits a terminal to its windows, fewer rows while the minibuffer is
@@ -3299,7 +3287,8 @@ its pane, and the layout and the tile are both of the size tmux was
 told: a layout from before is not what the windows are to match."
   (let* ((tree (plist-get (gethash wid ghostel-tmux--windows) :tree))
          (placed (ghostel-tmux--tile-placed windows))
-         (window-of (lambda (pid) (alist-get pid placed))))
+         (window-of (lambda (pid) (alist-get pid placed)))
+         (sent (ghostel-tmux--window-size wid)))
     (when (and tree
                (eql wid ghostel-tmux--current-window-id)
                (not (active-minibuffer-window))
@@ -3307,9 +3296,8 @@ told: a layout from before is not what the windows are to match."
                            (eq (window-buffer (cdr leaf))
                                (gethash (car leaf) ghostel-tmux--panes)))
                          placed)
-               (equal (cons (nth 1 tree) (nth 2 tree)) (ghostel-tmux--window-size wid))
-               (equal (ghostel-tmux--layout-capacity tree window-of)
-                      (ghostel-tmux--window-size wid)))
+               (equal (cons (nth 1 tree) (nth 2 tree)) sent)
+               (equal (ghostel-tmux--layout-capacity tree window-of) sent))
       (ghostel-tmux--layout-resize-commands tree window-of))))
 
 (defun ghostel-tmux--schedule-tile-resize ()
@@ -4047,9 +4035,9 @@ the attach started.  Returns the controller buffer."
   "Fit PANE-BUF's terminal to WINDOW showing it and tell tmux about the size.
 Splitting and tab-line switches both hit this path, so a pane that
 was created at default geometry gets corrected the moment it becomes
-visible in an Emacs window.  The size is reported even when the grid
-already fits, because tmux's client size may still be that of another
-pane's window.  tmux is asked to switch to the pane.
+visible in an Emacs window.  The size is passed on even when the grid
+already fits, because tmux may have another size for the pane's window.
+tmux is asked to switch to the pane.
 With `ghostel-tmux-split-windows', a pane of a tmux window of several
 panes gets a tile in WINDOW, built from a timer with DEFER; a pane of a
 tmux window that has a tile already keeps tmux's size.  A window of a

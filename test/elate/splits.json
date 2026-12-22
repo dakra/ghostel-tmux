@@ -147,6 +147,17 @@
     {"eval": "(sit-for 1.5)"},
     {"assert": {"eval": "(elate-tmux-tab-plain-p elate-w2)"}, "comment": "shown, then resized with the client as it left the screen"},
 
+    {"group": "sizes", "comment": "of two tmux windows side by side, each has the size Emacs shows it at, also once the split is selected again"},
+    {"eval": "(setq elate-split (selected-window) elate-side (split-window (frame-root-window) -40 'right))"},
+    {"eval": "(progn (select-window elate-side) (switch-to-buffer elate-w2))"},
+    {"wait": "until", "pred": "(and (eq (current-buffer) elate-w2) (elate-tmux-sync-p) (< (car (ghostel-terminal-size)) 40))"},
+    {"eval": "(select-window elate-split)"},
+    {"wait": "until", "pred": "(and (elate-tmux-active-p) (elate-tmux-split-p 3))"},
+    {"eval": "(sit-for 1)"},
+    {"assert": {"eval": "(and (elate-tmux-split-p 3) (equal (elate-tmux-q \"#{pane_width} #{pane_height}\" (elate-tmux-id elate-w2)) (let ((size (with-current-buffer elate-w2 (ghostel-terminal-size)))) (format \"%d %d\" (car size) (cdr size)))))"}},
+    {"eval": "(delete-window elate-side)"},
+    {"wait": "until", "pred": "(elate-tmux-split-p 3)"},
+
     {"group": "closing", "comment": "a killed pane leaves the others split"},
     {"eval": "(select-window (frame-first-window))"},
     {"keys": "C-t x"},

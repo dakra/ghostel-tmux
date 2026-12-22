@@ -5,15 +5,15 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- Each split sizes its own tmux window, with `refresh-client -C @WID:`
-  of tmux 3.3.  Selecting a split of another tmux window, as in another
-  frame, resized every window of the session when the two splits held
-  different numbers of rows, and every pane repainted.  Before tmux 3.3,
-  the split of the current window sizes the client, as before.
 - A tab with an emoji, such as a program status label, keeps the tab line
   at the height of its font, with a ghostel that has `ghostel-fit-glyphs`.
   The tab line grew while such a tab showed, and each change of its height
   resized every window of the tmux session.
+- With tmux 3.3 or later, each tmux window has the size Emacs shows it at.
+  Selecting a split of another tmux window, as in another frame, resized
+  every window of the session, and of two tmux windows shown at different
+  sizes, one had the size of the other.  A terminal attached to the same
+  session gets a window no larger than Emacs shows it.
 
 ## [0.4.0] — 2026-11-15
 

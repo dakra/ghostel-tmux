@@ -5170,7 +5170,7 @@ display-message -p %s\n"
 (ert-deftest ghostel-tmux-test-resize-pane-passes-an-unchanged-size-on ()
   ;; Every display of a pane comes here.  The size it has still goes to
   ;; the terminal, as a font change can keep the grid but not the cells,
-  ;; and to tmux, whose client size may be that of another pane.  The
+  ;; and to tmux, which may have another size for the window.  The
   ;; terminal comes first: committing the resize clears the prompt row,
   ;; which the shell repaints once tmux hears of the size.
   (let ((ctl (generate-new-buffer "*ghostel-tmux:same-ctl%0*"))
@@ -5181,7 +5181,8 @@ display-message -p %s\n"
             (setq-local ghostel-tmux--controller-process 'fake-proc
                         ghostel-tmux--windows (make-hash-table)
                         ghostel-tmux--parser-state 'idle))
-          (setq-local ghostel-tmux--controller-buffer ctl)
+          (setq-local ghostel-tmux--controller-buffer ctl
+                      ghostel-tmux--window-id 0)
           (cl-letf (((symbol-function 'ghostel-terminal-size)
                      (lambda () '(120 . 40)))
                     ((symbol-function 'ghostel-set-size)
@@ -5523,39 +5524,77 @@ collects the lines sent, newest first.  The panes are plain buffers."
                     (window-max-chars-per-line (cadr windows))))
            (rows (floor (with-selected-window (car windows) (window-screen-lines)))))
       (should (ghostel-tmux--tile-sync-size 0))
-      (should (equal (car sent) (format "refresh-client -C @0:%dx%d\n" cols rows)))
-      ;; The size is the window's alone: the client's stays.
-      (should-not ghostel-tmux--client-size)
+      (dotimes (_ 2) (ghostel-tmux-test--reply ctl))
+      (should (equal (reverse sent)
+                     (list (format "refresh-client -C %d,%d\n" cols rows)
+                           (format "refresh-client -C @0:%dx%d\n" cols rows))))
       ;; The same size is not sent again.
       (setq sent nil)
       (should-not (ghostel-tmux--tile-sync-size 0))
       (should-not sent))))
 
-(ert-deftest ghostel-tmux-test-tmux-without-window-sizes-sizes-the-client ()
-  "tmux before 3.3 refuses a size for one window; the tile sizes the client."
-  (ghostel-tmux-test--with-tile ctl '(5 6) "aaaa,79x23,0,0{39x23,0,0,5,39x23,40,0,6}" sent
-    (ghostel-tmux--tile-build 0 (selected-window))
-    (let ((size (ghostel-tmux--tile-sync-size 0)))
-      (should (string-prefix-p "refresh-client -C @0:" (car sent)))
-      (ghostel-tmux-test--feed ctl "%begin 1 1 1\r\nbad size argument\r\n%error 1 1 1\r\n")
-      (ghostel-tmux--pump-deferred ctl)
-      (should (equal (car sent) (format "refresh-client -C %d,%d\n" (car size) (cdr size))))
-      (should (equal ghostel-tmux--client-size size)))))
+(defmacro ghostel-tmux-test--with-two-windows (ctl show sent &rest body)
+  "Run BODY in controller CTL of the tmux windows @0 and @1, one pane each.
+SHOW is a function of a window id and the size its pane is shown at.  It
+answers what is then sent and returns those lines.  SENT collects them,
+newest first."
+  (declare (indent 3))
+  `(ghostel-tmux-test--with-controller ,ctl
+     (let ((,sent nil)
+           (panes (list (generate-new-buffer "*ghostel-tmux:s:w%5*")
+                        (generate-new-buffer "*ghostel-tmux:s:w%6*"))))
+       (unwind-protect
+           (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                     ((symbol-function 'process-send-string)
+                      (lambda (_p s) (push s ,sent)))
+                     ((symbol-function 'ghostel-set-size) #'ignore)
+                     ((symbol-function 'run-at-time) #'ignore))
+             (setq ghostel-tmux--controller-process 'fake-proc
+                   ghostel-tmux--parser-state 'idle)
+             (dotimes (wid 2)
+               (puthash wid (list :name "w" :panes (list (+ 5 wid)))
+                        ghostel-tmux--windows)
+               (with-current-buffer (nth wid panes)
+                 (setq-local ghostel-tmux--controller-buffer ,ctl
+                             ghostel-tmux--window-id wid)))
+             (let ((,show (lambda (wid size)
+                            (setq ,sent nil)
+                            (with-current-buffer (nth wid panes)
+                              (ghostel-tmux--resize-pane size))
+                            (while ghostel-tmux--command-in-flight
+                              (ghostel-tmux-test--reply ,ctl))
+                            (reverse ,sent))))
+               ,@body))
+         (mapc #'kill-buffer panes)))))
 
-(ert-deftest ghostel-tmux-test-pane-out-of-its-tile-takes-the-client-size ()
-  "A pane shown outside a tile clears its window's own size in tmux."
-  (ghostel-tmux-test--with-tile ctl '(5 6) "aaaa,79x23,0,0{39x23,0,0,5,39x23,40,0,6}" sent
-    (ghostel-tmux--tile-build 0 (selected-window))
-    (ghostel-tmux--tile-sync-size 0)
-    (ghostel-tmux-test--reply ctl "")
-    (ghostel-tmux--tile-collapse (ghostel-tmux--tile-windows ctl 0))
-    (setq sent nil)
-    (with-current-buffer (gethash 5 ghostel-tmux--panes)
-      (cl-letf (((symbol-function 'ghostel-set-size) #'ignore))
-        (ghostel-tmux--resize-pane '(80 . 24))))
-    (ghostel-tmux-test--reply ctl "")
-    (should (equal (reverse sent) '("refresh-client -C @0:\n" "refresh-client -C 80,24\n")))
-    (should-not (ghostel-tmux--window-size 0))))
+(ert-deftest ghostel-tmux-test-each-tmux-window-has-its-own-size ()
+  "A tmux window keeps its size when another one is shown at another size."
+  (ghostel-tmux-test--with-two-windows ctl show sent
+    (should (equal (funcall show 0 '(80 . 24))
+                   '("refresh-client -C 80,24\n" "refresh-client -C @0:80x24\n")))
+    (should (equal (funcall show 1 '(80 . 23))
+                   '("refresh-client -C 80,23\n" "refresh-client -C @1:80x23\n")))
+    (should (equal (ghostel-tmux--window-size 0) '(80 . 24)))
+    ;; A size tmux has is sent again, for the layout it answers with.
+    (should (equal (funcall show 1 '(80 . 23)) '("refresh-client -C @1:80x23\n")))))
+
+(ert-deftest ghostel-tmux-test-tmux-without-window-sizes-sizes-the-client ()
+  "tmux before 3.3 refuses a size for one window; the client's is then sent."
+  (ghostel-tmux-test--with-two-windows ctl show sent
+    (ghostel-tmux--send-window-size 0 '(80 . 24))
+    (ghostel-tmux-test--reply ctl)
+    (ghostel-tmux-test--feed ctl "%begin 1 1 1\r\nbad size argument\r\n%error 1 1 1\r\n")
+    (dotimes (_ 2)
+      (should (equal (funcall show 1 '(80 . 23)) '("refresh-client -C 80,23\n"))))
+    ;; The size of @1 is that of @0 too.
+    (should (equal (ghostel-tmux--window-size 0) '(80 . 23)))))
+
+(ert-deftest ghostel-tmux-test-switched-session-sizes-its-windows-again ()
+  "tmux keeps a window's size across a session switch; it is sent again."
+  (ghostel-tmux-test--with-two-windows ctl show sent
+    (funcall show 0 '(80 . 24))
+    (ghostel-tmux--wipe-panes)
+    (should (equal (funcall show 0 '(80 . 24)) '("refresh-client -C @0:80x24\n")))))
 
 (ert-deftest ghostel-tmux-test-tile-build-fits-a-small-window ()
   "A layout bigger than the window still shows each pane, and spares a neighbour."
@@ -6144,7 +6183,7 @@ tmux resizing a zoomed window reports it unzoomed on the way."
         (setq ghostel-tmux--initialized t)))
     ;; The tile's size is known to tmux already.
     (ghostel-tmux--tile-sync-size 0)
-    (ghostel-tmux-test--reply ctl "")
+    (dotimes (_ 2) (ghostel-tmux-test--reply ctl ""))
     (setq sent nil)
     (ghostel-tmux-test--feed
      ctl (concat "%layout-change @0 aaaa,79x23,0,0{39x23,0,0,5,39x23,40,0,6}"
@@ -6275,7 +6314,6 @@ tmux resizing a zoomed window reports it unzoomed on the way."
     (ghostel-tmux--tile-build 0 (selected-window))
     (setq ghostel-tmux--current-window-id 1
           ghostel-tmux--active-pane-id 9
-          ghostel-tmux--client-size '(10 . 10)
           sent nil)
     (select-window (cadr (ghostel-tmux--tile-windows ctl 0)))
     (ghostel-tmux--selection-change (selected-frame))
@@ -6621,10 +6659,11 @@ The layout has that size, as tmux's answer to it."
   `(progn
      (ghostel-tmux--tile-build 0 (selected-window))
      (ghostel-tmux--tile-sync-size 0)
-     (ghostel-tmux-test--reply ,ctl "")
-     (let ((tree (plist-get (gethash 0 ghostel-tmux--windows) :tree)))
-       (setf (nth 1 tree) (car (ghostel-tmux--window-size 0))
-             (nth 2 tree) (cdr (ghostel-tmux--window-size 0))))
+     (dotimes (_ 2) (ghostel-tmux-test--reply ,ctl ""))
+     (let ((tree (plist-get (gethash 0 ghostel-tmux--windows) :tree))
+           (size (ghostel-tmux--window-size 0)))
+       (setf (nth 1 tree) (car size)
+             (nth 2 tree) (cdr size)))
      ;; The first check knows the tile's size.
      (ghostel-tmux--tile-check)
      ,@body))
@@ -6793,7 +6832,8 @@ That layout is from before tmux got the tile's size."
           (ghostel-tmux--show-layout
            0 (ghostel-tmux--parse-layout-tree
               (format "aaaa,%dx%d,0,0{39x23,0,0,5,39x23,40,0,6}"
-                      (car (ghostel-tmux--window-size 0)) (cdr (ghostel-tmux--window-size 0))))))
+                      (car (ghostel-tmux--window-size 0))
+                      (cdr (ghostel-tmux--window-size 0))))))
         (ghostel-tmux--pump-deferred ctl)
         (should (string-prefix-p "resize-pane -t %5 -x " (car (last sent))))
         (should (> (window-max-chars-per-line left) 39))))))
