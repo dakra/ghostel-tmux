@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file.
   at the height of its font, with a ghostel that has `ghostel-fit-glyphs`.
   The tab line grew while such a tab showed, and each change of its height
   resized every window of the tmux session.
+- The prefix key works in panes with evil, whose own bindings of `C-t` hid
+  it in all states but emacs state.
 
 ## [0.4.0] — 2026-11-15
 

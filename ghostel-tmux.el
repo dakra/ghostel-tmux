@@ -44,6 +44,10 @@
 (require 'subr-x)
 (require 'tab-line)
 
+(declare-function evil-make-intercept-map "evil-core"
+                  (keymap &optional state aux))
+(declare-function evil-normalize-keymaps "evil-core" (&optional state))
+
 
 ;; Customization
 
@@ -2336,7 +2340,12 @@ inert so a TUI program inside the pane receives the keystroke raw."
     ;; sure the pane terminal is sized whenever its buffer becomes a
     ;; window's content.
     (add-hook 'window-buffer-change-functions
-              #'ghostel-tmux--on-window-buffer-change nil t))
+              #'ghostel-tmux--on-window-buffer-change nil t)
+    ;; Evil's keymaps outrank those of minor modes, and evil looks for
+    ;; intercept maps only when it changes state.
+    (when (bound-and-true-p evil-local-mode)
+      (evil-make-intercept-map ghostel-tmux-pane-mode-map)
+      (evil-normalize-keymaps)))
    (t
     (ghostel-tmux--drop-tab-line)
     (remove-hook 'kill-buffer-hook #'ghostel-tmux--pane-killed t)

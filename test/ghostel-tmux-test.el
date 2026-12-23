@@ -1165,6 +1165,27 @@ fills its output queue between the two repeats the CR."
                       #'ghostel-tmux-next-pane)))
       (customize-set-variable 'ghostel-tmux-prefix-key orig))))
 
+(ert-deftest ghostel-tmux-test-pane-mode-wins-over-evil ()
+  "The prefix wins over evil's `C-t' and `C-b', also before a state change."
+  (skip-unless (require 'evil nil t))
+  (let ((orig ghostel-tmux-prefix-key))
+    (unwind-protect
+        (with-temp-buffer
+          (evil-local-mode 1)
+          (evil-insert-state)
+          (should (eq (key-binding (kbd "C-t")) 'evil-shift-right-line))
+          (ghostel-tmux-pane-mode 1)
+          (should (eq (key-binding (kbd "C-t d")) #'ghostel-tmux-detach))
+          (evil-normal-state)
+          (should (eq (key-binding (kbd "C-t d")) #'ghostel-tmux-detach))
+          (should (eq (key-binding (kbd "C-b")) 'evil-scroll-page-up))
+          (customize-set-variable 'ghostel-tmux-prefix-key "C-b")
+          (should (eq (key-binding (kbd "C-b d")) #'ghostel-tmux-detach))
+          (should (eq (key-binding (kbd "C-t")) 'pop-tag-mark))
+          (ghostel-tmux-pane-mode -1)
+          (should (eq (key-binding (kbd "C-b")) 'evil-scroll-page-up)))
+      (customize-set-variable 'ghostel-tmux-prefix-key orig))))
+
 (ert-deftest ghostel-tmux-test-pane-mode-wins-over-local-map ()
   ;; Activating the minor mode in a buffer must make the prefix win
   ;; over a local-map binding for the same key.
